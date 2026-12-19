@@ -29,6 +29,7 @@ author:
     organization: Cisco
 
 normative:
+  RFC6023:
   RFC7296:
 
 informative:
@@ -360,6 +361,135 @@ IKEv2 processing. Loss of the selected candidate invokes recovery in the
 collision state machine. An IKE SA Delete also closes its remaining Child
 SAs. Collision cleanup therefore targets the losing Child SA when its
 parent IKE SA carries Child SAs outside the losing group.
+
+# Childless Initiation and Deferred Child SA Creation {#childless-collision}
+
+This section proposes an alternative for a collision group that wants one
+active tunnel and has no Child SA installed on either competing IKE SA.
+With {{RFC6023}}, the responder advertises `CHILDLESS_IKEV2_SUPPORTED` in
+`IKE_SA_INIT` and a supporting initiator can complete `IKE_AUTH` without
+proposing a Child SA. This lets the peers authenticate and rank the parent
+IKE SAs before the first `CREATE_CHILD_SA` exchange. The childless extension
+does not define collision handling.
+
+## Cleanup Options
+
+1. **One cleanup Notify.** The cleanup owner can send a Notify on the
+   surviving IKE SA after cleanup. An `INFORMATIONAL` exchange separates
+   cleanup confirmation from Child SA proposal and policy failures. Carrying
+   the Notify in `CREATE_CHILD_SA` can save a round trip, but requires the
+   receiver to check cleanup before installing the Child SA and requires
+   explicit behavior if either check or negotiation fails. Either carrier
+   needs shared rules for deferral and positive confirmation.
+2. **Explicit hold and release.** Negotiate `CHILD_DEFERRED` to signal the
+   hold and exchange `COLLISION_RESOLVED` to release it. This requires
+   bilateral support and gives each peer a defined point at which it can
+   resume. The state machine below illustrates this option and carries the
+   release in a protected `INFORMATIONAL` exchange.
+3. **Coordinated cutover.** If both Child SA pairs already exist, keep both
+   until each peer has installed inbound state for the selected pair and
+   both have confirmed their outbound switch. Then retire the named losing
+   pair. Peers can send traffic on different pairs, so local packet counts
+   cannot establish cutover readiness. The extra forwarding and policy
+   coordination makes this the least preferred option for initial setup.
+
+## Deferred State
+
+The state is per collision group. The proposed `CHILD_DEFERRED` offer is
+carried in protected `IKE_AUTH` and the responder echoes it for the same
+group. The offer and echo take effect only after successful authentication.
+Each candidate must use childless `IKE_AUTH` and confirm the same policy
+and group. RFC 6023 support alone is insufficient. Without mutual opt-in,
+normal IKEv2 applies to that exchange, including ordinary RFC 6023 behavior
+if it already completed childless. An exchange without opt-in cannot be
+removed by this procedure or release a hold on another exchange.
+
+Unlike the Child SA eligibility rule above, an eligible candidate on this
+path is an authenticated, opted-in parent IKE SA with no Child SA. The
+peers apply the existing candidate ranking to those parents. A pending
+`IKE_AUTH` can delay agreement, including when the final response is lost.
+The peers keep the hold while they establish a common eligible set and
+agree on the winner. A local singleton view does not trigger release. A
+singleton can proceed once both peers confirm the set is complete, using
+the same readiness check with no loser to delete.
+
+~~~
+[NEGOTIATING] -- childless AUTH and mutual opt-in --> [DEFERRED]
+[DEFERRED] -- agree on eligible parent set --> [ARBITRATING]
+[ARBITRATING] -- select the same surviving parent --> [CLEANUP]
+[CLEANUP] -- complete deletion of loser, if any --> [CONFIRMING]
+[CONFIRMING] -- positive confirmation on survivor --> [CREATING_CHILD]
+[CREATING_CHILD] -- first Child SA succeeds --> [ESTABLISHED]
+[Any state] -- survivor lost or hold expires --> [IDLE] (recover)
+~~~
+
+The hold spans `DEFERRED` through `CONFIRMING`. During the hold, neither
+peer starts or installs a Child SA for the group on a candidate parent.
+For two parents, the original initiator of the loser owns cleanup. It
+sends an IKE SA Delete on the loser and processes the empty response as
+specified in Section 1.4.1 of {{RFC7296}}. Both peers must have finished
+`IKE_AUTH` on the loser before this collision Delete. The procedure may
+delete only a parent dedicated to this group that has no Child SAs. Freeze
+new Child SA creation on the loser through deletion.
+
+The cleanup owner then sends `COLLISION_RESOLVED` on the survivor, naming
+the group, the agreed set of IKE SPI pairs, and the selected pair. The
+peer echoes the Notify only if the group, set, and winner match its own
+committed selection and it has completed local cleanup. It must be ready
+to accept a Child SA request on the survivor when it sends that echo. Only
+the cleanup owner initiates the first `CREATE_CHILD_SA`, after it verifies
+the protected matching response. For a confirmed singleton, the survivor's
+original initiator serves as the confirmation requester. An empty reply
+on the survivor does not release the hold. The empty Delete response on
+the loser acknowledges only that Delete.
+
+Use normal IKE retransmission rules. A retransmitted confirmation has the
+same Message ID and does not trigger a second cleanup or Child SA request.
+Loss, a mismatched response, or a timeout does not release the hold. If
+cleanup or confirmation cannot complete, expire the pending attempt and
+recover according to local policy. If the first Child SA negotiation fails
+after a valid confirmation, normal Child SA retry and policy processing
+apply on the survivor. The group reaches `ESTABLISHED` and can publish its
+first tunnel only after the Child SA is successfully negotiated and installed.
+
+## Call Flow with Crossed Initiations
+
+Peer A initiates `X` and peer B initiates `Y`. `AUTH` is childless on
+both. `D` is the proposed `CHILD_DEFERRED` offer or echo. `R(G,X,Y)` is
+the proposed `COLLISION_RESOLVED` for group `G`, set `{X,Y}`, and winner
+`Y`. Messages after `IKE_SA_INIT` are protected. Candidate-set agreement
+is shown as a condition because its exchange is still open.
+
+~~~
+Peer A                                                          Peer B
+  |--- IKE_SA_INIT request X --------------------------------------->|
+  |<-- IKE_SA_INIT request Y ----------------------------------------|
+  |<-- IKE_SA_INIT response X (CHILDLESS_IKEV2_SUPPORTED) ------------|
+  |--- IKE_SA_INIT response Y (CHILDLESS_IKEV2_SUPPORTED) ----------->|
+  |--- IKE_AUTH request X (D) -------------------------------------->|
+  |<-- IKE_AUTH request Y (D) ---------------------------------------|
+  |<-- IKE_AUTH response X (D) --------------------------------------|
+  |--- IKE_AUTH response Y (D) ------------------------------------->|
+  |   DEFERRED: X and Y authenticated; no Child SAs on either.       |
+  |   ARBITRATING: agree on {X,Y}; both rank Y above X.               |
+  |--- INFORMATIONAL on X: Delete IKE SA X ------------------------->|
+  |<-- INFORMATIONAL on X: empty response --------------------------|
+  |--- INFORMATIONAL on Y: R(G,X,Y) -------------------------------->|
+  |<-- INFORMATIONAL on Y: R(G,X,Y) echo -----------------------------|
+  |--- CREATE_CHILD_SA request on Y -------------------------------->|
+  |<-- CREATE_CHILD_SA response on Y --------------------------------|
+  |   ESTABLISHED: first Child SA pair installed under Y.            |
+~~~
+
+## Open Questions
+
+The Notify names are placeholders and carry no proposed code points.
+An interoperable specification needs to define encoding, placement in
+multi-round `IKE_AUTH`, candidate-set commitment and expiry, and handling
+of a late authenticated candidate or more than two parents. Feedback is
+particularly welcome on whether an explicit hold Notify is justified,
+and whether one cleanup confirmation exchange on the survivor is adequate
+once both peers have committed to the same set and finished deletion.
 
 # Security Considerations {#security}
 
