@@ -9,19 +9,19 @@ number:
 date:
 consensus: true
 v: 3
-area: sec
-workgroup: IP Security Maintenance and Extensions
+area: "Security"
+workgroup: "IP Security Maintenance and Extensions"
 keyword:
  - IKEv2
  - IPsec
  - Child SA
  - collision resolution
 venue:
-  group: ipsecme
-  type: Working Group
-  mail: ipsec@ietf.org
-  arch: https://mailarchive.ietf.org/arch/browse/ipsec/
-  github: altanai/draft-albisht-ikev2-child-sa-collision
+  group: "IP Security Maintenance and Extensions"
+  type: "Working Group"
+  mail: "ipsec@ietf.org"
+  arch: "https://mailarchive.ietf.org/arch/browse/ipsec/"
+  github: "altanai/draft-albisht-ikev2-child-sa-collision"
 
 author:
  -
